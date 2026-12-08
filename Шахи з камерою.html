@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Шахи з камерою</title>
+<meta name="claude:search" content="Шаховий помічник з камерою: фотографуєш дошку на старті, позначаєш чотири кути, а далі після кожного ходу сайт розпізнає хід, веде партію і показує найкращий хід та мат. Схоже на шаховий сканер дошки або аналізатор партій для Lichess.">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#fafaf7;--fg:#1c1c1a;--card:#fff;--bd:#ddd;--lt:#f0d9b5;--dk:#b58863;--ac:#2d7d46;--hl:#f6e05e;--mut:#666}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#161614;--fg:#eee;--card:#222220;--bd:#3a3a36;--mut:#aaa}}
+:root[data-theme="dark"]{--bg:#161614;--fg:#eee;--card:#222220;--bd:#3a3a36;--mut:#aaa}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,-apple-system,Segoe UI,sans-serif;padding:12px;max-width:560px;margin:0 auto}
+h1{font-size:20px;margin:4px 0 10px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:10px;margin-bottom:10px}
+button,select{font:inherit;padding:10px 12px;border-radius:10px;border:1px solid var(--bd);background:var(--card);color:var(--fg)}
+button.main{background:var(--ac);color:#fff;border:0;width:100%;font-weight:600;margin-bottom:8px}
+.row{display:flex;gap:6px;flex-wrap:wrap}
+.row>*{flex:1}
+video,#view{width:100%;border-radius:10px;background:#000;display:block}
+#view{display:none;touch-action:manipulation}
+#board{display:grid;grid-template-columns:repeat(8,1fr);border-radius:8px;overflow:hidden;aspect-ratio:1}
+.sq{display:flex;align-items:center;justify-content:center;font-size:min(8vw,42px);line-height:1;color:#111;user-select:none}
+.sq.l{background:var(--lt)}.sq.d{background:var(--dk)}
+.sq.hl{box-shadow:inset 0 0 0 100px rgba(60,200,90,.55)}
+.sq.sel{box-shadow:inset 0 0 0 100px rgba(246,224,94,.7)}
+#st{min-height:3em}.mut{color:var(--mut);font-size:14px}
+b.mate{color:var(--ac)}
+</style>
+</head>
+<body>
+<h1>♟ Шахи з камерою</h1>
+<div class="card">
+  <div id="st">Натисни «Увімкнути камеру» і постав телефон так, щоб дошка була видна повністю. Тримай його нерухомо.</div>
+  <video id="vid" playsinline muted style="display:none"></video>
+  <canvas id="view"></canvas>
+</div>
+<div class="row" style="margin-bottom:8px">
+  <button id="cam">📷 Увімкнути камеру</button>
+  <button id="pick">🖼 Фото з галереї</button>
+</div>
+<div class="row" style="margin-bottom:8px;align-items:center">
+  <span class="mut" style="flex:none">Мої фігури ближче до мене:</span>
+  <select id="side"><option value="w">білі</option><option value="b">чорні</option></select>
+</div>
+<button class="main" id="go">📸 Зняти початкову позицію</button>
+<div class="card"><div id="board"></div></div>
+<div class="row">
+  <button id="undo">↩ Назад</button>
+  <button id="hint">💡 Підказка</button>
+  <button id="reset">🔄 Заново</button>
+</div>
+<p class="mut">Рушій простий (дивиться на кілька ходів уперед), тож мат у 1–3 ходи знаходить добре, а глибокі плани може не бачити. Якщо хід розпізнано неправильно — тисни «Назад» і зроби хід на екранній дошці тапами.</p>
+<input type="file" id="file" accept="image/*" capture="environment" style="display:none">
+<script>
+const $=id=>document.getElementById(id);
+const vid=$('vid'),view=$('view'),vctx=view.getContext('2d'),snap=document.createElement('canvas'),sctx=snap.getContext('2d',{willReadFrequently:true});
+let game=new Chess(),stream=null,phase=0,corners=[],prev=null,flip=false,hintMove=null,sel=null,pending=null;
+const S=256,Q=S/8;
+const U={K:'♔',Q:'♕',R:'♖',B:'♗',N:'♘',P:'♙',k:'♚',q:'♛',r:'♜',b:'♝',n:'♞',p:'♟'};
+const say=h=>$('st').innerHTML=h;
+const sqName=(r,c)=>'abcdefgh'[flip?7-c:c]+((flip?r:7-r)+1);
+
+function render(){
+  const b=$('board');b.innerHTML='';
+  for(let r=0;r<8;r++)for(let c=0;c<8;c++){
+    const n=sqName(r,c),p=game.get(n),d=document.createElement('div');
+    d.className='sq '+((r+c)%2?'d':'l')+(hintMove&&(n===hintMove.from||n===hintMove.to)?' hl':'')+(sel===n?' sel':'');
+    d.textContent=p?U[p.color==='w'?p.type.toUpperCase():p.type]:'';
+    d.onclick=()=>tap(n);b.appendChild(d);
+  }
+}
+function tap(n){
+  if(!sel){const p=game.get(n);if(p&&p.color===game.turn()){sel=n;render();}return;}
+  const m=game.move({from:sel,to:n,promotion:'q'});sel=null;
+  if(m){afterMove(m.san,true);}else render();
+}
+function afterMove(san,manual){
+  hintMove=null;render();
+  if(manual&&phase===2){/* baseline will be refreshed on next photo */prev=null;}
+  if(game.game_over()){say(game.in_checkmate()?'<b class="mate">Мат! Партію завершено.</b>':'Партію завершено (нічия).');return;}
+  think((game.turn()==='w'?'Білі':'Чорні')+' ходять. ');
+}
+
+/* camera */
+$('cam').onclick=async()=>{
+  try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1280}}});
+    vid.srcObject=stream;vid.style.display='block';await vid.play();say('Камера працює. Натисни «Зняти початкову позицію», коли фігури стоять на старті.');}
+  catch(e){say('Камера недоступна тут. Використай «Фото з галереї» або відкрий сторінку в браузері телефона.');}
+};
+$('pick').onclick=()=>{stream=null;$('file').click();};
+$('file').onchange=e=>{
+  const f=e.target.files[0];if(!f)return;const im=new Image();
+  im.onload=()=>{const k=Math.min(1,1280/Math.max(im.width,im.height));snap.width=im.width*k;snap.height=im.height*k;sctx.drawImage(im,0,0,snap.width,snap.height);e.target.value='';if(pending){const p=pending;pending=null;p();}};
+  im.src=URL.createObjectURL(f);
+};
+function grab(){
+  return new Promise(res=>{
+    if(stream&&vid.videoWidth){snap.width=vid.videoWidth;snap.height=vid.videoHeight;sctx.drawImage(vid,0,0);res();}
+    else{pending=res;$('file').click();}
+  });
+}
+
+/* geometry */
+function homography(P){
+  const D=[[0,0],[S,0],[S,S],[0,S]],A=[];
+  for(let i=0;i<4;i++){const[u,v]=D[i],[x,y]=P[i];
+    A.push([u,v,1,0,0,0,-u*x,-v*x,x]);A.push([0,0,0,u,v,1,-u*y,-v*y,y]);}
+  for(let i=0;i<8;i++){let m=i;for(let j=i+1;j<8;j++)if(Math.abs(A[j][i])>Math.abs(A[m][i]))m=j;[A[i],A[m]]=[A[m],A[i]];
+    for(let j=0;j<8;j++)if(j!==i){const f=A[j][i]/A[i][i];for(let k=i;k<9;k++)A[j][k]-=f*A[i][k];}}
+  return A.map((r,i)=>r[8]/r[i]);
+}
+function warp(){
+  const h=homography(corners),W=snap.width,H=snap.height,img=sctx.getImageData(0,0,W,H).data,out=new Float32Array(S*S);
+  let sum=0,sq=0;
+  for(let v=0;v<S;v++)for(let u=0;u<S;u++){
+    const w=h[6]*(u+.5)+h[7]*(v+.5)+1,
+      x=Math.min(W-1,Math.max(0,Math.round((h[0]*(u+.5)+h[1]*(v+.5)+h[2])/w))),
+      y=Math.min(H-1,Math.max(0,Math.round((h[3]*(u+.5)+h[4]*(v+.5)+h[5])/w))),
+      i=(y*W+x)*4,g=.3*img[i]+.59*img[i+1]+.11*img[i+2];
+    out[v*S+u]=g;sum+=g;sq+=g*g;
+  }
+  const mu=sum/out.length,sd=Math.sqrt(sq/out.length-mu*mu)||1;
+  for(let i=0;i<out.length;i++)out[i]=(out[i]-mu)/sd;
+  return out;
+}
+function sqDiff(a,b,r,c){
+  let s=0,n=0;
+  for(let v=r*Q+6;v<r*Q+26;v++)for(let u=c*Q+6;u<c*Q+26;u++){s+=Math.abs(a[v*S+u]-b[v*S+u]);n++;}
+  return s/n;
+}
+function detect(cur){
+  const diff={};let tot=0;
+  for(let r=0;r<8;r++)for(let c=0;c<8;c++){const d=sqDiff(prev,cur,r,c);diff[sqName(r,c)]=d;tot+=d;}
+  const thr=1.5*tot/64;let best=null,bs=-1e9;
+  for(const m of game.moves({verbose:true})){
+    if(m.promotion&&m.promotion!=='q')continue;
+    const a=new Set([m.from,m.to]),rk=m.from[1];
+    if(m.flags.includes('k')){a.add('h'+rk);a.add('f'+rk);}
+    if(m.flags.includes('q')){a.add('a'+rk);a.add('d'+rk);}
+    if(m.flags.includes('e'))a.add(m.to[0]+m.from[1]);
+    let s=0;a.forEach(n=>s+=diff[n]-thr);
+    if(s>bs){bs=s;best=m;}
+  }
+  return best;
+}
+
+/* flow */
+$('side').onchange=()=>{flip=$('side').value==='b';render();};
+$('go').onclick=async()=>{
+  if(phase===0){
+    await grab();view.width=snap.width;view.height=snap.height;view.style.display='block';vid.style.display='none';
+    vctx.drawImage(snap,0,0);corners=[];phase=1;$('go').style.display='none';
+    say('Тапни 4 кути <b>самих клітинок</b> дошки по колу: верхній лівий → верхній правий → нижній правий → нижній лівий (як на фото).');
+  }else if(phase===2){
+    await grab();
+    const cur=warpSafe();if(!cur)return;
+    if(!prev){prev=cur;say('Базу оновлено. Зроби наступний хід і знову натисни кнопку.');return;}
+    const m=detect(cur);
+    if(!m){say('Не зміг розпізнати хід.');return;}
+    game.move({from:m.from,to:m.to,promotion:'q'});prev=cur;
+    afterMove(m.san,false);
+    say('Розпізнав: <b>'+m.san+'</b>. Якщо не так — «Назад». '+$('st').innerHTML);
+  }
+};
+function warpSafe(){try{return warp();}catch(e){say('Помилка фото, спробуй ще раз.');return null;}}
+view.onclick=e=>{
+  if(phase!==1)return;
+  const R=view.getBoundingClientRect(),x=(e.clientX-R.left)*view.width/R.width,y=(e.clientY-R.top)*view.height/R.height;
+  corners.push([x,y]);vctx.drawImage(snap,0,0);vctx.fillStyle='#f00';
+  corners.forEach(p=>{vctx.beginPath();vctx.arc(p[0],p[1],Math.max(5,view.width/120),0,7);vctx.fill();});
+  if(corners.length===4){
+    flip=$('side').value==='b';prev=warpSafe();phase=2;view.style.display='none';if(stream)vid.style.display='block';
+    $('go').style.display='block';$('go').textContent='📸 Я зробив хід';
+    say('Готово! Позиція запам\u02bcятована. Гра починається: білі ходять.');think('Білі ходять. ');
+  }
+};
+$('undo').onclick=()=>{game.undo();prev=null;hintMove=null;render();say('Хід скасовано. Виправ позицію на фізичній дошці, якщо треба, і натисни «Я зробив хід» (перше фото оновить базу).');};
+$('reset').onclick=()=>{game=new Chess();phase=0;prev=null;hintMove=null;corners=[];view.style.display='none';if(stream)vid.style.display='block';
+  $('go').style.display='block';$('go').textContent='📸 Зняти початкову позицію';render();say('Нова партія. Розстав фігури і зніми початкову позицію.');};
+$('hint').onclick=()=>think('');
+
+/* engine */
+const V={p:100,n:320,b:330,r:500,q:900,k:0};
+function ev(){
+  let s=0;const b=game.board();
+  for(let r=0;r<8;r++)for(let c=0;c<8;c++){const p=b[r][c];if(!p)continue;
+    let v=V[p.type];const cd=Math.abs(3.5-r)+Math.abs(3.5-c);
+    if(p.type==='n'||p.type==='b')v+=(7-cd)*6;
+    if(p.type==='p')v+=(p.color==='w'?7-r:r)*5+(7-cd)*2;
+    s+=p.color==='w'?v:-v;}
+  return game.turn()==='w'?s:-s;
+}
+let deadline=0,aborted=false,pv=[];
+function search(d,a,b,ply){
+  if(Date.now()>deadline){aborted=true;return 0;}
+  pv[ply]=[];
+  if(d===0)return ev();
+  const ms=game.moves({verbose:true});
+  if(!ms.length)return game.in_check()?-(100000-ply):0;
+  ms.sort((x,y)=>(y.captured?1:0)-(x.captured?1:0));
+  for(const m of ms){
+    game.move({from:m.from,to:m.to,promotion:'q'});
+    const sc=-search(d-1,-b,-a,ply+1);
+    game.undo();
+    if(aborted)return 0;
+    if(sc>a){a=sc;pv[ply]=[m].concat(pv[ply+1]||[]);if(a>=b)break;}
+  }
+  return a;
+}
+function think(pre){
+  if(game.game_over())return;
+  say(pre+'Думаю…');
+  setTimeout(()=>{
+    deadline=Date.now()+2500;let best=null,score=0;
+    for(let d=1;d<=6;d++){
+      aborted=false;pv=[];const sc=search(d,-1e6,1e6,0);
+      if(aborted)break;best=pv[0].slice();score=sc;if(Math.abs(sc)>90000)break;
+    }
+    if(!best||!best.length){say(pre);return;}
+    hintMove=best[0];render();
+    const line=best.slice(0,5).map(m=>m.san).join(' ');
+    let t;
+    if(score>90000)t='<b class="mate">Мат у '+Math.ceil((100000-score)/2)+'!</b> Лінія: '+line;
+    else if(score<-90000)t='Загрожує мат суперника. Найкращий захист: <b>'+best[0].san+'</b>';
+    else t='Найкращий хід: <b>'+best[0].san+'</b> ('+(score/100*(1)).toFixed(1)+' для тебе, якщо ходиш ти). Лінія: '+line;
+    say(pre+t);
+  },40);
+}
+render();
+</script>
+</body>
+</html>
