@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Шахи з камерою (live)</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#fafaf7;--fg:#1c1c1a;--card:#fff;--bd:#ddd;--lt:#f0d9b5;--dk:#b58863;--ac:#2d7d46;--mut:#666}
+@media (prefers-color-scheme:dark){:root{--bg:#161614;--fg:#eee;--card:#222220;--bd:#3a3a36;--mut:#aaa}}
+*{box-sizing:border-box}
+body{margin:0 auto;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,-apple-system,Segoe UI,sans-serif;padding:12px;max-width:560px}
+h1{font-size:20px;margin:4px 0 10px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:10px;margin-bottom:10px}
+button,select{font:inherit;padding:10px 12px;border-radius:10px;border:1px solid var(--bd);background:var(--card);color:var(--fg)}
+button.main{background:var(--ac);color:#fff;border:0;width:100%;font-weight:600;margin-bottom:8px}
+.row{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;align-items:center}
+.row>*{flex:1}
+.wrap{position:relative;display:none}
+video,#view,#ov{width:100%;border-radius:10px;display:block;background:#000}
+#ov{position:absolute;left:0;top:0;height:100%;background:none;pointer-events:none}
+#view{display:none;touch-action:manipulation}
+#board{display:grid;grid-template-columns:repeat(8,1fr);border-radius:8px;overflow:hidden;aspect-ratio:1}
+.sq{display:flex;align-items:center;justify-content:center;font-size:min(8vw,42px);line-height:1;color:#111;user-select:none}
+.sq.l{background:var(--lt)}.sq.d{background:var(--dk)}
+.sq.hl{box-shadow:inset 0 0 0 100px rgba(60,200,90,.55)}
+.sq.sel{box-shadow:inset 0 0 0 100px rgba(246,224,94,.7)}
+#st{min-height:3em}#lv{font-size:14px;color:var(--mut);margin-top:6px}
+b.mate{color:var(--ac)}
+</style>
+</head>
+<body>
+<h1>♟ Шахи з камерою</h1>
+<div class="card">
+  <div id="st">Натисни «Увімкнути камеру». Постав телефон нерухомо так, щоб дошка була видна повністю.</div>
+  <div id="lv"></div>
+</div>
+<div class="wrap" id="wrap"><video id="vid" playsinline muted></video><canvas id="ov"></canvas></div>
+<canvas id="view"></canvas>
+<div class="row" style="margin-top:8px">
+  <button id="cam">📷 Увімкнути камеру</button>
+  <select id="side"><option value="w">Граю білими</option><option value="b">Граю чорними</option></select>
+</div>
+<button class="main" id="go" style="display:none">📍 Зафіксувати початкову позицію</button>
+<div class="card"><div id="board"></div></div>
+<div class="row">
+  <button id="undo">↩ Назад</button>
+  <button id="hint">💡 Підказка</button>
+  <button id="reset">🔄 Заново</button>
+</div>
+<p style="color:var(--mut);font-size:14px">Мої фігури мають бути ближче до камери (внизу кадру). Підказка з’являється лише на мій хід. Рушій простий: мат у 1–3 ходи бачить добре. Якщо хід розпізнано хибно — «Назад» і хід тапами по екранній дошці.</p>
+<script>
+const $=id=>document.getElementById(id);
+const vid=$('vid'),view=$('view'),vctx=view.getContext('2d'),ov=$('ov'),octx=ov.getContext('2d'),snap=document.createElement('canvas'),sctx=snap.getContext('2d',{willReadFrequently:true});
+let game=new Chess(),stream=null,phase=0,corners=[],prev=null,last=null,still=0,flip=false,me='w',hintMove=null,sel=null,hm=null,timer=null;
+const S=256,Q=S/8;
+const U={K:'♔',Q:'♕',R:'♖',B:'♗',N:'♘',P:'♙',k:'♚',q:'♛',r:'♜',b:'♝',n:'♞',p:'♟'};
+const say=h=>$('st').innerHTML=h,live=t=>$('lv').textContent=t;
+const sqName=(r,c)=>'abcdefgh'[flip?7-c:c]+((flip?r:7-r)+1);
+const rc=n=>{const f='abcdefgh'.indexOf(n[0]),k=+n[1]-1;return[flip?k:7-k,flip?7-f:f];};
+
+function render(){
+  const b=$('board');b.innerHTML='';
+  for(let r=0;r<8;r++)for(let c=0;c<8;c++){
+    const n=sqName(r,c),p=game.get(n),d=document.createElement('div');
+    d.className='sq '+((r+c)%2?'d':'l')+(hintMove&&(n===hintMove.from||n===hintMove.to)?' hl':'')+(sel===n?' sel':'');
+    d.textContent=p?U[p.color==='w'?p.type.toUpperCase():p.type]:'';
+    d.onclick=()=>tap(n);b.appendChild(d);
+  }
+  drawOv();
+}
+function tap(n){
+  if(!sel){const p=game.get(n);if(p&&p.color===game.turn()){sel=n;render();}return;}
+  const m=game.move({from:sel,to:n,promotion:'q'});sel=null;
+  if(m){prev=null;afterMove();}else render();
+}
+function afterMove(){
+  hintMove=null;render();
+  if(game.game_over()){say(game.in_checkmate()?'<b class="mate">Мат! Партію завершено.</b>':'Партію завершено (нічия).');return;}
+  if(game.turn()===me)think();else say('Чекаю хід суперника…');
+}
+
+/* camera + geometry */
+$('cam').onclick=async()=>{
+  try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1280}}});
+    vid.srcObject=stream;$('wrap').style.display='block';await vid.play();
+    $('go').style.display='block';$('cam').style.display='none';
+    say('Камера працює. Розстав фігури на старті й натисни «Зафіксувати початкову позицію».');}
+  catch(e){say('Камера недоступна. Дозволь доступ до камери в браузері й відкрий сторінку на телефоні через https.');}
+};
+function drawSnap(){
+  const w=Math.min(960,vid.videoWidth),h=Math.round(vid.videoHeight*w/vid.videoWidth);
+  if(snap.width!==w||snap.height!==h){snap.width=w;snap.height=h;}
+  sctx.drawImage(vid,0,0,w,h);
+}
+function homography(P){
+  const D=[[0,0],[S,0],[S,S],[0,S]],A=[];
+  for(let i=0;i<4;i++){const[u,v]=D[i],[x,y]=P[i];
+    A.push([u,v,1,0,0,0,-u*x,-v*x,x]);A.push([0,0,0,u,v,1,-u*y,-v*y,y]);}
+  for(let i=0;i<8;i++){let m=i;for(let j=i+1;j<8;j++)if(Math.abs(A[j][i])>Math.abs(A[m][i]))m=j;[A[i],A[m]]=[A[m],A[i]];
+    for(let j=0;j<8;j++)if(j!==i){const f=A[j][i]/A[i][i];for(let k=i;k<9;k++)A[j][k]-=f*A[i][k];}}
+  return A.map((r,i)=>r[8]/r[i]);
+}
+const hp=(u,v)=>{const w=hm[6]*u+hm[7]*v+1;return[(hm[0]*u+hm[1]*v+hm[2])/w,(hm[3]*u+hm[4]*v+hm[5])/w];};
+function warp(){
+  const W=snap.width,H=snap.height,img=sctx.getImageData(0,0,W,H).data,out=new Float32Array(S*S);
+  let sum=0,sq=0;
+  for(let v=0;v<S;v++)for(let u=0;u<S;u++){
+    const[px,py]=hp(u+.5,v+.5),x=Math.min(W-1,Math.max(0,Math.round(px))),y=Math.min(H-1,Math.max(0,Math.round(py))),
+      i=(y*W+x)*4,g=.3*img[i]+.59*img[i+1]+.11*img[i+2];
+    out[v*S+u]=g;sum+=g;sq+=g*g;
+  }
+  const mu=sum/out.length,sd=Math.sqrt(sq/out.length-mu*mu)||1;
+  for(let i=0;i<out.length;i++)out[i]=(out[i]-mu)/sd;
+  return out;
+}
+function sqDiff(a,b,r,c){
+  let s=0,n=0;
+  for(let v=r*Q+6;v<r*Q+26;v++)for(let u=c*Q+6;u<c*Q+26;u++){s+=Math.abs(a[v*S+u]-b[v*S+u]);n++;}
+  return s/n;
+}
+function drawOv(){
+  octx.clearRect(0,0,ov.width,ov.height);
+  if(!hm||!hintMove)return;
+  const quad=(n,col)=>{const[r,c]=rc(n);octx.fillStyle=col;octx.beginPath();
+    [[c,r],[c+1,r],[c+1,r+1],[c,r+1]].forEach(([a,b],i)=>{const[x,y]=hp(a*Q,b*Q);i?octx.lineTo(x,y):octx.moveTo(x,y);});octx.fill();};
+  const ctr=n=>{const[r,c]=rc(n);return hp((c+.5)*Q,(r+.5)*Q);};
+  quad(hintMove.from,'rgba(255,210,0,.5)');quad(hintMove.to,'rgba(40,220,80,.55)');
+  const[x1,y1]=ctr(hintMove.from),[x2,y2]=ctr(hintMove.to),a=Math.atan2(y2-y1,x2-x1),L=ov.width/30;
+  octx.strokeStyle=octx.fillStyle='rgba(20,170,60,.95)';octx.lineWidth=L/2;octx.lineCap='round';
+  octx.beginPath();octx.moveTo(x1,y1);octx.lineTo(x2-Math.cos(a)*L,y2-Math.sin(a)*L);octx.stroke();
+  octx.beginPath();octx.moveTo(x2,y2);octx.lineTo(x2-L*1.4*Math.cos(a-.4),y2-L*1.4*Math.sin(a-.4));octx.lineTo(x2-L*1.4*Math.cos(a+.4),y2-L*1.4*Math.sin(a+.4));octx.fill();
+}
+
+/* move detection */
+function detect(cur){
+  const diff={};let tot=0;
+  for(let r=0;r<8;r++)for(let c=0;c<8;c++){const d=sqDiff(prev,cur,r,c);diff[sqName(r,c)]=d;tot+=d;}
+  const thr=1.5*tot/64;let best=null,bs=-1e9;
+  for(const m of game.moves({verbose:true})){
+    if(m.promotion&&m.promotion!=='q')continue;
+    const a=new Set([m.from,m.to]),rk=m.from[1];
+    if(m.flags.includes('k')){a.add('h'+rk);a.add('f'+rk);}
+    if(m.flags.includes('q')){a.add('a'+rk);a.add('d'+rk);}
+    if(m.flags.includes('e'))a.add(m.to[0]+m.from[1]);
+    let s=0;a.forEach(n=>s+=diff[n]-thr);
+    if(s>bs){bs=s;best=m;}
+  }
+  return bs>0?best:null;
+}
+function step(){
+  if(phase!==2||!vid.videoWidth)return;
+  drawSnap();let cur;try{cur=warp();}catch(e){return;}
+  if(!last){last=cur;return;}
+  let mo=0,n=0;for(let i=0;i<cur.length;i+=7){mo+=Math.abs(cur[i]-last[i]);n++;}
+  mo/=n;last=cur;
+  if(mo>.09){still=0;live('👁 Бачу рух…');return;}
+  if(++still<3)return;
+  if(!prev){prev=cur;live('✅ Дошка запамʼятована');return;}
+  let ch=0;for(let r=0;r<8;r++)for(let c=0;c<8;c++)if(sqDiff(prev,cur,r,c)>.3)ch++;
+  if(ch<2){live('✅ Позиція стабільна');return;}
+  if(ch>8){live('⚠️ Забагато змін: світло чи рука? Зачекаю.');return;}
+  const m=detect(cur);
+  if(!m){live('⚠️ Не зрозумів хід');return;}
+  game.move({from:m.from,to:m.to,promotion:'q'});prev=cur;
+  live('Розпізнано: '+m.san);afterMove();
+}
+
+/* flow */
+$('side').onchange=()=>{me=$('side').value;flip=me==='b';render();};
+$('go').onclick=()=>{
+  me=$('side').value;flip=me==='b';drawSnap();view.width=snap.width;view.height=snap.height;vctx.drawImage(snap,0,0);
+  view.style.display='block';$('wrap').style.display='none';$('go').style.display='none';corners=[];phase=1;
+  say('Тапни 4 кути <b>самих клітинок</b> дошки по колу: верхній лівий → верхній правий → нижній правий → нижній лівий.');
+};
+view.onclick=e=>{
+  if(phase!==1)return;
+  const R=view.getBoundingClientRect();
+  corners.push([(e.clientX-R.left)*view.width/R.width,(e.clientY-R.top)*view.height/R.height]);
+  vctx.drawImage(snap,0,0);vctx.fillStyle='#f00';
+  corners.forEach(p=>{vctx.beginPath();vctx.arc(p[0],p[1],Math.max(5,view.width/120),0,7);vctx.fill();});
+  if(corners.length===4){
+    hm=homography(corners);ov.width=snap.width;ov.height=snap.height;
+    view.style.display='none';$('wrap').style.display='block';
+    prev=warp();last=null;still=0;phase=2;
+    clearInterval(timer);timer=setInterval(step,400);
+    game=new Chess();hintMove=null;render();
+    if(me==='w')think();else say('Чекаю хід білих…');
+  }
+};
+$('undo').onclick=()=>{game.undo();prev=null;hintMove=null;render();say('Хід скасовано. Виправ позицію на дошці — вона запамʼятається знову автоматично.');};
+$('reset').onclick=()=>{clearInterval(timer);game=new Chess();phase=0;prev=null;hintMove=null;view.style.display='none';
+  if(stream){$('wrap').style.display='block';$('go').style.display='block';}render();say('Нова партія. Розстав фігури й зафіксуй початкову позицію.');};
+$('hint').onclick=()=>think();
+
+/* engine */
+const V={p:100,n:320,b:330,r:500,q:900,k:0};
+function ev(){
+  let s=0;const b=game.board();
+  for(let r=0;r<8;r++)for(let c=0;c<8;c++){const p=b[r][c];if(!p)continue;
+    let v=V[p.type];const cd=Math.abs(3.5-r)+Math.abs(3.5-c);
+    if(p.type==='n'||p.type==='b')v+=(7-cd)*6;
+    if(p.type==='p')v+=(p.color==='w'?7-r:r)*5+(7-cd)*2;
+    s+=p.color==='w'?v:-v;}
+  return game.turn()==='w'?s:-s;
+}
+let deadline=0,aborted=false,pv=[];
+function search(d,a,b,ply){
+  if(Date.now()>deadline){aborted=true;return 0;}
+  pv[ply]=[];
+  if(d===0)return ev();
+  const ms=game.moves({verbose:true});
+  if(!ms.length)return game.in_check()?-(100000-ply):0;
+  ms.sort((x,y)=>(y.captured?1:0)-(x.captured?1:0));
+  for(const m of ms){
+    game.move({from:m.from,to:m.to,promotion:'q'});
+    const sc=-search(d-1,-b,-a,ply+1);
+    game.undo();
+    if(aborted)return 0;
+    if(sc>a){a=sc;pv[ply]=[m].concat(pv[ply+1]||[]);if(a>=b)break;}
+  }
+  return a;
+}
+function think(){
+  if(game.game_over())return;
+  say('Думаю…');
+  setTimeout(()=>{
+    deadline=Date.now()+2500;let best=null,score=0;
+    for(let d=1;d<=6;d++){
+      aborted=false;pv=[];const sc=search(d,-1e6,1e6,0);
+      if(aborted)break;best=pv[0].slice();score=sc;if(Math.abs(sc)>90000)break;
+    }
+    if(!best||!best.length){say('');return;}
+    hintMove=best[0];render();
+    const line=best.slice(0,5).map(m=>m.san).join(' ');
+    if(score>90000)say('<b class="mate">Мат у '+Math.ceil((100000-score)/2)+'!</b> Лінія: '+line);
+    else if(score<-90000)say('Загрожує мат. Найкращий захист: <b>'+best[0].san+'</b>');
+    else say('Твій хід: <b>'+best[0].san+'</b> ('+(score/100).toFixed(1)+'). Лінія: '+line);
+  },40);
+}
+render();
+</script>
+</body>
+</html>
